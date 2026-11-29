@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 REPO_RAW=https://raw.githubusercontent.com/kamilostatek/hpi/main
 PACKAGE=1.4.5_stable.tar.gz
-EXPECTED_SHA256=5ef4a4bbe6bd570960391cdc60e83356d65eefc7f80a1410115df589694620a7
+EXPECTED_SHA256=86f7a0ecf24d54876e278037e85ac8c06933a7595ac551105cd0b21e3be116dd
 HAIER_DIR=/opt/haier
 SERVICE=haier.service
 OVERRIDE_DIR=/etc/systemd/system/haier.service.d
@@ -40,6 +40,9 @@ rollback() {
     cp -a "$BACKUP/original_override" "$OVERRIDE_FILE"
   else
     rm -f "$OVERRIDE_FILE"
+  fi
+  if [[ -f "$BACKUP/config.ini.backup" ]]; then
+    cp -a -- "$BACKUP/config.ini.backup" /opt/config.ini
   fi
   systemctl daemon-reload
   systemctl start "$SERVICE"
@@ -104,6 +107,31 @@ if [[ -e "$OVERRIDE_FILE" ]]; then cp -a "$OVERRIDE_FILE" "$BACKUP/original_over
 say "Kopia: $BACKUP"
 systemctl stop "$SERVICE"
 CHANGING=1
+python3 - /opt/config.ini <<'PYCONFIG'
+import configparser, os, pathlib, re, sys, tempfile
+p = pathlib.Path(sys.argv[1])
+raw = p.read_text(encoding='utf-8')
+cfg = configparser.ConfigParser(interpolation=None)
+cfg.read_string(raw)
+if not cfg.has_section('SETTINGS'):
+    raise SystemExit('Brak sekcji SETTINGS w config.ini')
+if not cfg.has_option('SETTINGS', 'flimit_manual_state'):
+    match = re.search(r'^\s*\[SETTINGS\][^\n]*\n', raw, re.M)
+    if not match:
+        raise SystemExit('Brak naglowka SETTINGS')
+    result = raw[:match.end()] + 'flimit_manual_state = 0\n' + raw[match.end():]
+    cfg.read_string(result)
+    fd, tmp = tempfile.mkstemp(prefix='.haierpi-config-', dir=str(p.parent))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(result)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+    print('Dodano SETTINGS.flimit_manual_state = 0')
+PYCONFIG
 for item in "${ITEMS[@]}"; do
   target="$HAIER_DIR/$item"
   rm -rf -- "$target"
