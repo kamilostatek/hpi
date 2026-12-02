@@ -7,7 +7,8 @@ CONFIG="/opt/config.ini"
 PACKAGE="1.4.5_stable.tar.gz"
 SHA="86f7a0ecf24d54876e278037e85ac8c06933a7595ac551105cd0b21e3be116dd"
 TMP="$(mktemp -d)"
-ITEMS=(static templates main.py HPi env/lib/python3.9/site-packages/PyHaier)
+ITEMS=(static templates main.py HPi)
+SOURCE_PYHAIER="env/lib/python3.9/site-packages/PyHaier"
 BACKUP=""
 CHANGING=0
 finish() {
@@ -33,13 +34,29 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 [[ $EUID -eq 0 ]] || { echo 'Uruchom jako root.'; exit 1; }
-[[ -f "$CONFIG" && -d "$BASE_DIR/env/lib/python3.9/site-packages" ]] || { echo 'Wymagana istniejąca instalacja HaierPi z Python 3.9.'; exit 1; }
+[[ -f "$CONFIG" && -x "$BASE_DIR/env/bin/python" ]] || { echo 'Wymagana istniejąca instalacja HaierPi.'; exit 1; }
+PYTHON="$BASE_DIR/env/bin/python"
+SITE_PACKAGES="$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+case "$SITE_PACKAGES" in
+    "$BASE_DIR"/env/lib/python3.*/site-packages) ;;
+    *) echo "Nieoczekiwany katalog bibliotek: $SITE_PACKAGES" >&2; exit 1 ;;
+esac
+[[ -d "$SITE_PACKAGES" ]] || { echo 'Brak katalogu site-packages.' >&2; exit 1; }
+TARGET_PYHAIER="${SITE_PACKAGES#"$BASE_DIR/"}/PyHaier"
+ITEMS+=("$TARGET_PYHAIER")
+echo "Python: $("$PYTHON" --version)"
+echo "PyHaier: $SITE_PACKAGES/PyHaier"
 systemctl cat "$SERVICE" >/dev/null
 echo "📦 Wklejam pliki z paczki 1.4.5 Stable"
 curl -fsSL --retry 2 https://github.com/kamilostatek/hpi/raw/refs/heads/main/1.4.5_stable.tar.gz -o "$TMP/$PACKAGE"
 printf '%s  %s\n' "$SHA" "$TMP/$PACKAGE" | sha256sum -c -
 mkdir "$TMP/stage"
 tar -xzf "$TMP/$PACKAGE" -C "$TMP/stage"
+[[ -f "$TMP/stage/$SOURCE_PYHAIER/__init__.py" ]] || { echo 'Brak biblioteki PyHaier w paczce.' >&2; exit 1; }
+if [[ "$SOURCE_PYHAIER" != "$TARGET_PYHAIER" ]]; then
+    mkdir -p "$TMP/stage/$(dirname "$TARGET_PYHAIER")"
+    mv -- "$TMP/stage/$SOURCE_PYHAIER" "$TMP/stage/$TARGET_PYHAIER"
+fi
 for item in "${ITEMS[@]}"; do [[ -e "$TMP/stage/$item" ]]; done
 systemctl stop "$SERVICE"
 BACKUP="/var/backups/haierpi-145-$(date +%Y%m%d-%H%M%S)-$$"
